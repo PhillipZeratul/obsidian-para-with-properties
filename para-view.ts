@@ -1,5 +1,4 @@
 import { ItemView, WorkspaceLeaf, TFile, Menu, TAbstractFile, Notice } from "obsidian";
-import { ParaPluginSettings } from "./settings";
 
 export const PARA_VIEW_TYPE = "para-view";
 
@@ -8,11 +7,9 @@ interface ParaTree {
 }
 
 export class ParaView extends ItemView {
-  private settings: ParaPluginSettings;
 
-  constructor(leaf: WorkspaceLeaf, settings: ParaPluginSettings) {
+  constructor(leaf: WorkspaceLeaf) {
     super(leaf);
-    this.settings = settings;
   }
 
   getViewType() {
@@ -43,8 +40,8 @@ export class ParaView extends ItemView {
           .onClick(async () => {
             const folderName = await this.promptForNewName("");
             if (folderName) {
-              const newTag = `${this.settings.paraTags[0]}/${folderName}`;
-              await this.app.vault.create(`${newTag}.md`, `---tags: [${newTag}]---`);
+              const newPara = `Project/${folderName}`;
+              await this.app.vault.create(`${newPara}.md`, `---PARA: ${newPara}---`);
               this.onOpen();
             }
           })
@@ -52,12 +49,20 @@ export class ParaView extends ItemView {
       menu.showAtMouseEvent(event);
     });
 
-    const allTags = this.app.metadataCache.getTags();
-    const paraTags = Object.keys(allTags).filter(tag => {
-      return this.settings.paraTags.some(paraTag => tag.startsWith(`#${paraTag}`))
+    const allFiles = this.app.vault.getMarkdownFiles();
+    const paraFiles = allFiles.filter(file => {
+      const fileCache = this.app.metadataCache.getFileCache(file);
+      return fileCache?.frontmatter?.PARA;
     });
 
-    const tree = this.buildTree(paraTags);
+    const paraTags = paraFiles.map(file => {
+      const fileCache = this.app.metadataCache.getFileCache(file);
+      return fileCache?.frontmatter?.PARA;
+    }).filter(Boolean);
+
+    const uniqueParaTags = [...new Set(paraTags)];
+
+    const tree = this.buildTree(uniqueParaTags);
     this.renderTree(tree, container.createEl("ul"));
     this.containerEl.addClass("para-view");
   }
@@ -66,7 +71,7 @@ export class ParaView extends ItemView {
     const tree: ParaTree = {};
 
     for (const tag of tags) {
-      const parts = tag.substring(1).split('/');
+      const parts = tag.split('/');
       let node = tree;
       for (const part of parts) {
         if (!node[part]) {
@@ -87,7 +92,9 @@ export class ParaView extends ItemView {
       li.setAttr("draggable", true);
 
       li.addEventListener("dragstart", (event) => {
-        event.dataTransfer.setData("text/plain", newPath);
+        if (event.dataTransfer) {
+          event.dataTransfer.setData("text/plain", newPath);
+        }
       });
 
       li.addEventListener("dragover", (event) => {
@@ -96,12 +103,14 @@ export class ParaView extends ItemView {
 
       li.addEventListener("drop", async (event) => {
         event.preventDefault();
-        const oldPath = event.dataTransfer.getData("text/plain");
-        const newParentPath = newPath;
-        const oldName = oldPath.split('/').pop();
-        const newPath = `${newParentPath}/${oldName}`;
-        await this.renameTag(oldPath, newPath);
-        this.onOpen();
+        if (event.dataTransfer) {
+          const oldPath = event.dataTransfer.getData("text/plain");
+          const newParentPath: string = newPath;
+          const oldName = oldPath.split('/').pop();
+          const newFullPath = `${newPath}/${oldName}`;
+          await this.renamePara(oldPath, newFullPath);
+          this.onOpen();
+        }
       });
 
       li.addEventListener("contextmenu", (event) => {
@@ -114,8 +123,8 @@ export class ParaView extends ItemView {
               const newName = await this.promptForNewName(key);
               if (newName) {
                 const oldPath = newPath;
-                const newPath = path ? `${path}/${newName}` : newName;
-                await this.renameTag(oldPath, newPath);
+                const newFullPath = path ? `${path}/${newName}` : newName;
+                await this.renamePara(oldPath, newFullPath);
                 this.onOpen();
               }
             })
@@ -127,8 +136,8 @@ export class ParaView extends ItemView {
             .onClick(async () => {
               const noteName = await this.promptForNewName("");
               if (noteName) {
-                const newTag = `${newPath}/${noteName}`;
-                await this.app.vault.create(`${newTag}.md`, `---tags: [${newTag}]---`);
+                const newPara = `${newPath}/${noteName}`;
+                await this.app.vault.create(`${newPara}.md`, `---PARA: ${newPara}---`);
                 this.onOpen();
               }
             })
@@ -139,7 +148,20 @@ export class ParaView extends ItemView {
             .setIcon("trash")
             .onClick(async () => {
               if (await this.confirm("Are you sure you want to delete this?")) {
-                await this.deleteTag(newPath);
+                const files = this.getFilesWithPara(newPath);
+                for (const file of files) {
+                  await this.app.vault.process(file, (data) => {
+                    const frontmatterRegex = /---\n(.*?)\n---/s;
+                    const match = data.match(frontmatterRegex);
+                    if (match) {
+                      const frontmatter = match[1];
+                      const newFrontmatter = frontmatter.replace(`PARA: ${newPath}`, ``);
+                      return data.replace(frontmatter, newFrontmatter);
+                    }
+                    return data;
+                  });
+                }
+                new Notice(`Deleted para ${newPath}`);
                 this.onOpen();
               }
             })
@@ -152,13 +174,13 @@ export class ParaView extends ItemView {
         const ul = li.createEl("ul");
         li.addEventListener("click", (event) => {
           event.stopPropagation();
-          ul.toggleClass("collapsed");
+          ul.toggleClass("collapsed", !ul.hasClass("collapsed"));
         });
         this.renderTree(children, ul, newPath);
       } else {
         li.addEventListener("click", async (event) => {
           event.stopPropagation();
-          const files = this.getFilesWithTag(newPath);
+          const files = this.getFilesWithPara(newPath);
           if (files.length > 0) {
             await this.app.workspace.getLeaf().openFile(files[0]);
           }
@@ -201,32 +223,30 @@ export class ParaView extends ItemView {
     });
   }
 
-  getFilesWithTag(tag: string): TFile[] {
+  getFilesWithPara(para: string): TFile[] {
     return this.app.vault.getMarkdownFiles().filter(file => {
       const fileCache = this.app.metadataCache.getFileCache(file);
-      const tags = fileCache.tags?.map(t => t.tag) || [];
-      return tags.some(t => t === `#${tag}` || t.startsWith(`#${tag}/`));
+      return fileCache?.frontmatter?.PARA === para;
     });
   }
 
-  async renameTag(oldTag: string, newTag: string) {
-    const files = this.getFilesWithTag(oldTag);
+  async renamePara(oldPara: string, newPara: string) {
+    const files = this.getFilesWithPara(oldPara);
     for (const file of files) {
       await this.app.vault.process(file, (data) => {
-        return data.replace(oldTag, newTag);
+        const frontmatterRegex = /---\n(.*?)\n---/s;
+        const match = data.match(frontmatterRegex);
+        if (match) {
+          const frontmatter = match[1];
+          const newFrontmatter = frontmatter.replace(`PARA: ${oldPara}`, `PARA: ${newPara}`);
+          return data.replace(frontmatter, newFrontmatter);
+        }
+        return data;
       });
     }
   }
 
-  async deleteTag(tag: string) {
-    const files = this.getFilesWithTag(tag);
-    for (const file of files) {
-      await this.app.vault.process(file, (data) => {
-        return data.replace(new RegExp(`- ${tag}(/.*)?`, 'g'), "");
-      });
-    }
-    new Notice(`Deleted tag ${tag}`);
-  }
+  
 
   async onClose() {
     // Nothing to clean up.

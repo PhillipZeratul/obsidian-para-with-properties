@@ -10,14 +10,14 @@ export default class ParaPlugin extends Plugin {
 
 		this.registerView(
 			PARA_VIEW_TYPE,
-			(leaf) => new ParaView(leaf, this.settings)
+			(leaf) => new ParaView(leaf)
 		);
 
 		this.addRibbonIcon("folder-tree", "Open PARA view", () => {
 			this.activateView();
 		});
 
-		this.addSettingTab(new ParaSettingTab(this.app, this));
+		
 	}
 
 	async activateView() {
@@ -46,28 +46,3 @@ export default class ParaPlugin extends Plugin {
 	}
 }
 
-class ParaSettingTab extends PluginSettingTab {
-	plugin: ParaPlugin;
-
-	constructor(app: App, plugin: ParaPlugin) {
-		super(app, plugin);
-		this.plugin = plugin;
-	}
-
-	display(): void {
-		const {containerEl} = this;
-
-		containerEl.empty();
-
-		new Setting(containerEl)
-			.setName('PARA Tags')
-			.setDesc('A comma-separated list of tags to use for the PARA system.')
-			.addText(text => text
-				.setPlaceholder('Project,Area,Resource,Archive')
-				.setValue(this.plugin.settings.paraTags.join(','))
-				.onChange(async (value) => {
-					this.plugin.settings.paraTags = value.split(',').map(t => t.trim());
-					await this.plugin.saveSettings();
-				}));
-	}
-}
