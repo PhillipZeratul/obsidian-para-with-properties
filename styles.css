@@ -1,8 +1,12 @@
-/*
+.para-view ul {
+  list-style: none;
+  padding-left: 1em;
+}
 
-This CSS file will be included with your plugin, and
-available in the app when your plugin is enabled.
+.para-view ul.collapsed {
+  display: none;
+}
 
-If your plugin does not need CSS, delete this file.
-
-*/
+.para-view li {
+  cursor: pointer;
+}
